@@ -1,4 +1,4 @@
-name: Fork Windows Build (slicer-only, prebuilt deps)
+name: Fork Windows Build (clang-cl + Ninja + ccache, cached deps)
 
 on:
   push:
@@ -15,10 +15,13 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: fork-win-build-${{ github.ref }}
-  cancel-in-progress: true
+  # Pushes queue behind a running build (as upstream does) so a nearly done
+  # build still publishes its portable zip; newer pending runs replace older ones.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -38,7 +41,20 @@ jobs:
           cmakeVersion: '~4.3.0'
           useLocalCache: true
 
+      - name: setup MSVC
+        uses: microsoft/setup-msbuild@v3
+
+      # Prebuilt deps archive (built locally with MSVC v145) is cached as an
+      # extracted tree, so later runs skip both the download and the extraction.
+      - name: Restore prebuilt deps cache
+        id: deps_cache
+        uses: actions/cache@v6
+        with:
+          path: deps/build/OrcaSlicer_dep
+          key: win-deps-v145-v1
+
       - name: Download and extract prebuilt MSVC v145 deps
+        if: steps.deps_cache.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,29 +93,63 @@ jobs:
           $stale = Select-String -Path (Get-ChildItem deps\build\OrcaSlicer_dep -Recurse -File -Include *.pc, *.cmake, *.h | ForEach-Object FullName) -Pattern '8G_Project' -List
           if ($stale) { throw "Hardcoded authoring-machine path still present in: $($stale.Path -join ', ')" }
 
-      - name: Configure slicer (Release, MSVC v145)
+      # Compiler cache, same layout as upstream's Windows clang leg: the
+      # ccache action only installs ccache, restore/save go through
+      # actions/cache so the path matches on every run.
+      - name: Name the compiler cache leg
+        shell: bash
+        run: |
+          echo "CCACHE_LEG=windows-x64-clang" >> "$GITHUB_ENV"
+          echo "CCACHE_ENTRY=ccache-windows-x64-clang-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+
+      - name: Compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: hendrikmuhs/ccache-action@v1.2.24
+        with:
+          key: ${{ env.CCACHE_LEG }}
+          max-size: 3G
+          restore: false
+          save: false
+          job-summary: ''
+
+      - name: Restore compiler cache
+        id: ccache_restore
+        if: ${{ steps.ccache.outcome == 'success' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ env.CCACHE_ENTRY }}
+          restore-keys: ccache-${{ env.CCACHE_LEG }}-
+
+      - name: Enable compiler cache
+        if: ${{ steps.ccache.outcome == 'success' }}
+        shell: bash
+        run: |
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+          # Headers a fresh checkout has just written, the few files that use
+          # __DATE__/__TIME__, and the precompiled header macros ccache cannot see.
+          echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime" >> "$GITHUB_ENV"
+          # Hash the includes the compiler reports instead of preprocessing
+          # every miss before compiling it.
+          echo "CCACHE_DEPEND=1" >> "$GITHUB_ENV"
+          ccache -z
+
+      # clang-cl + Ninja + ccache is the toolchain upstream ships on Windows;
+      # build_win.bat sets it up (PCH off, relative debug paths) and stages the
+      # portable folder under build/OrcaSlicer.
+      - name: Build slicer (clang-cl + Ninja + ccache)
         shell: pwsh
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         run: |
           $ErrorActionPreference = 'Stop'
-          $depsBuild = (Resolve-Path "deps\build").Path
-          cmake -B build -G "Visual Studio 18 2026" -A x64 -DDEP_BUILD_DIR="$depsBuild" -DCMAKE_BUILD_TYPE=Release -DORCA_TOOLS=ON -DBUILD_TESTS=OFF
-
-      - name: Build slicer (capped parallelism for 4-core/16 GB hosted runner)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:CL_MPCount = '2'
-          cmake --build build --config Release --target ALL_BUILD --parallel 4
+          $deps = (Resolve-Path "deps\build").Path
+          & .\build_win.bat -s -l -x --cache ccache --no-gettext --config release --deps-dir "$deps" --build-dir build -j 4 -i
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Stage portable folder
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cmake --install build --config Release --prefix "$PWD\build\OrcaSlicerPkg"
-          if (-not (Test-Path build\OrcaSlicerPkg\orca-slicer.exe)) {
+          if (-not (Test-Path build\OrcaSlicer\orca-slicer.exe)) {
               throw "orca-slicer.exe missing in staged folder"
           }
 
@@ -107,7 +157,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          tar.exe -a -cf "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" -C build\OrcaSlicerPkg .
+          tar.exe -a -cf "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" -C build\OrcaSlicer .
           Get-Item "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" | Select-Object FullName, Length
 
       - name: Upload to rolling release win-ui-perf-latest
@@ -129,3 +179,39 @@ jobs:
           path: ${{ runner.temp }}/OrcaSlicer_Windows_x64_win-ui-perf.zip
           if-no-files-found: error
           retention-days: 14
+
+      # The build has just touched everything it can use, so an object
+      # untouched for a week is dead. A cancelled or failed build saves too,
+      # since what it compiled is still valid.
+      - name: Compiler cache statistics
+        if: ${{ always() && steps.ccache.outcome == 'success' }}
+        shell: bash
+        run: |
+          ccache --evict-older-than 7d
+          ccache -s -v || ccache -s
+
+      - name: Save compiler cache
+        id: ccache_save
+        if: ${{ always() && steps.ccache_restore.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ env.CCACHE_ENTRY }}
+
+      - name: Drop older compiler cache entries
+        if: ${{ always() && steps.ccache_save.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh cache list --ref "$GITHUB_REF" --key "$CCACHE_ENTRY" --json key \
+              | jq -e --arg entry "$CCACHE_ENTRY" 'any(.[]; .key == $entry)' > /dev/null; then
+            echo "$CCACHE_ENTRY was not saved; keeping the older entries."
+            exit 0
+          fi
+          gh cache list --ref "$GITHUB_REF" --key "ccache-$CCACHE_LEG-" --limit 100 --json id,key \
+            | jq -r --arg prefix "ccache-$CCACHE_LEG-" --argjson run "$GITHUB_RUN_ID" \
+                '.[] | select((.key | ltrimstr($prefix) | split("-")[0] | tonumber?) < $run) | .id' \
+            | tr -d '\r' \
+            | while read -r id; do gh cache delete "$id"; done
