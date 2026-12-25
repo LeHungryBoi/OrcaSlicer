@@ -187,7 +187,17 @@ After every merge:
 - **Build locations (all on D:):** deps build in `D:\8G_Project\OrcaSlicer\deps\build` (prefix `deps\build\OrcaSlicer_dep\usr\local`), downloads cached in `deps\DL_CACHE`, slicer build in `D:\8G_Project\OrcaSlicer\build`. `core.longpaths=true` set in this repo's git config.
 - **Shell safety rule for agents:** `cmd /c ...` is **blocked** by this environment's Shell tool. Run `build_win.bat` directly in PowerShell via `& .\build_win.bat ...` (PowerShell executes batch files natively).
 
-### Build commands (PowerShell from `D:\8G_Project\OrcaSlicer`)
+### Cloud builds on GitHub Actions (preferred for full builds — keeps user's PC free)
+
+The user does **not** want long local compilations hogging their PC. Full Release builds run on GitHub Actions on `LeHungryBoi/OrcaSlicer`:
+
+- **Workflow:** `.github/workflows/fork_win_build.yml` — runs automatically on pushes to `win-ui-perf` touching `src/`, `resources/`, `localization/`, `CMakeLists.txt`, `version.inc`, or the workflow itself (or manually via `workflow_dispatch`).
+- **Runner:** `windows-2025-vs2026` (free standard GitHub-hosted runner for this public fork; MSVC `v145` / `14.52` toolset — ABI/LTCG compatible with our local `14.50` deps). Runs `cmake -B build -G "Visual Studio 18 2026" -DDEP_BUILD_DIR=<abs>/deps/build ...` and `cmake --build --target ALL_BUILD --parallel 4` (`CL_MPCount=2` — capped for the runner's 4 cores / 16 GB RAM).
+- **Prebuilt deps cache:** local deps were uploaded as release asset `OrcaSlicer_dep_v145.zip` (~242 MB) on tag `win-deps-cache-v1`. The workflow downloads it via `gh release download` and extracts into `deps/build` (`OrcaSlicer_dep` inside), skipping the 1-hour dependency build on cloud. **If `deps/` or compiler toolset major family changes, rebuild local deps and re-upload this asset (bump tag if needed).**
+- **Where to get the built app:** rolling release on fork: `https://github.com/LeHungryBoi/OrcaSlicer/releases/tag/win-ui-perf-latest` (`OrcaSlicer_Windows_x64_win-ui-perf.zip`, overwritten each successful run) and Actions run artifact `OrcaSlicer_Windows_x64_win-ui-perf` (14-day retention). Extract anywhere and run `orca-slicer.exe` (uses own settings unless `--datadir` given — or use `tools/mcp/orca_mcp.py` for isolated runs).
+- `main` stays clean so the workflow uses a `push` trigger on `win-ui-perf` (workflow_dispatch requires file on default branch for API listing, so trigger via `gh run rerun` or push to `win-ui-perf`).
+
+### Local build commands (PowerShell from `D:\8G_Project\OrcaSlicer`)
 
 ```powershell
 # Prepend Strawberry Perl (process-local PATH, does not modify user env):

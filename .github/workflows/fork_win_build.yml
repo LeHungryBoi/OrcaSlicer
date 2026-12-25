@@ -1,0 +1,105 @@
+name: Fork Windows Build (slicer-only, prebuilt deps)
+
+on:
+  push:
+    branches:
+      - win-ui-perf
+    paths:
+      - 'src/**'
+      - 'resources/**'
+      - 'localization/**'
+      - '.github/workflows/fork_win_build.yml'
+      - 'CMakeLists.txt'
+      - 'version.inc'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-win-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows x64 portable
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: 'false'
+          fetch-depth: 0
+
+      - name: Get CMake
+        uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: '~4.3.0'
+          useLocalCache: true
+
+      - name: Download and extract prebuilt MSVC v145 deps
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download win-deps-cache-v1 --repo "${{ github.repository }}" --pattern "OrcaSlicer_dep_v145.zip" --dir "$env:RUNNER_TEMP" --clobber
+          New-Item -ItemType Directory -Force -Path deps\build | Out-Null
+          tar.exe -xf "$env:RUNNER_TEMP\OrcaSlicer_dep_v145.zip" -C deps\build
+          if (-not (Test-Path deps\build\OrcaSlicer_dep\usr\local)) {
+              throw "Dependency prefix missing after extraction"
+          }
+
+      - name: Configure slicer (Release, MSVC v145)
+        shell: pwsh
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $depsBuild = (Resolve-Path "deps\build").Path
+          cmake -B build -G "Visual Studio 18 2026" -A x64 -DDEP_BUILD_DIR="$depsBuild" -DCMAKE_BUILD_TYPE=Release -DORCA_TOOLS=ON -DBUILD_TESTS=OFF
+
+      - name: Build slicer (capped parallelism for 4-core/16 GB hosted runner)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CL_MPCount = '2'
+          cmake --build build --config Release --target ALL_BUILD --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage portable folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --install build --config Release --prefix "$PWD\build\OrcaSlicerPkg"
+          if (-not (Test-Path build\OrcaSlicerPkg\orca-slicer.exe)) {
+              throw "orca-slicer.exe missing in staged folder"
+          }
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          tar.exe -a -cf "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" -C build\OrcaSlicerPkg .
+          Get-Item "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" | Select-Object FullName, Length
+
+      - name: Upload to rolling release win-ui-perf-latest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view win-ui-perf-latest --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+              gh release create win-ui-perf-latest --repo "${{ github.repository }}" --title "win-ui-perf latest build" --notes "Automated Windows x64 build of branch win-ui-perf. Portable zip: extract anywhere and run orca-slicer.exe (settings/presets kept unless you use a separate --datadir)." --target win-ui-perf
+          }
+          gh release upload win-ui-perf-latest "$env:RUNNER_TEMP\OrcaSlicer_Windows_x64_win-ui-perf.zip" --repo "${{ github.repository }}" --clobber
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: OrcaSlicer_Windows_x64_win-ui-perf
+          path: ${{ runner.temp }}/OrcaSlicer_Windows_x64_win-ui-perf.zip
+          if-no-files-found: error
+          retention-days: 14
