@@ -220,7 +220,7 @@ cmd /c "build_win.bat -s --config release -i -j 16"
 ```
 
 - Without `-i`, the built binary is `build\src\Release\orca-slicer.exe` (default MSBuild or Ninja Multi-Config). With `-i`, the staged folder is `build\OrcaSlicer\` (`orca-slicer.exe` inside).
-- Do **not** run `--installer` unless NSIS is installed (NSIS is not currently installed on this machine; `build_win.bat` checks and fails cleanly). You don't need an installer — run from the build/install tree.
+- **User preference (2026-12-25): no installer and no debugger for now — run straight out of the build folder.** Do **not** run `--installer` (needs NSIS, which is intentionally not installed). Note `-i` (`--install`) only runs `cmake --install` to stage a self-contained `build\OrcaSlicer\` folder — it does **not** invoke NSIS or an installer. Use an isolated config dir or `tools/mcp/orca_mcp.py` so daily settings aren't overwritten. Keep large build artifacts on D: (`D:\BuildTools` / repo `build` dirs, never C:).
 - Leave `ORCA_RELEASE_BUILD` unset for local builds (official release signing pins are only needed when `ORCA_RELEASE_BUILD=ON`).
 - Slicer config changes that touch CMakeLists require configure (default `build_win.bat -s` re-runs configure unless `--no-configure` is passed).
 - Run `ctest --test-dir build -C Release --output-on-failure` (configure with `--tests` / `-DBUILD_TESTS=ON` first if `tests/` was skipped; default `build_win.bat` passes `-DBUILD_TESTS=OFF`).
