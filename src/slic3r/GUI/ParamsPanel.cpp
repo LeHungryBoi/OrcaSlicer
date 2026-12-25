@@ -4,6 +4,7 @@
 //
 // PLEASE DO *NOT* EDIT THIS FILE!
 ///////////////////////////////////////////////////////////////////////////
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Preset.hpp"
 #include "ParamsPanel.hpp"
@@ -427,7 +428,7 @@ void ParamsPanel::create_layout()
 {
 #ifdef __WINDOWS__
     this->SetDoubleBuffered(true);
-    m_page_view->SetDoubleBuffered(true);
+    m_page_view->SetDoubleBuffered(wxGetApp().app_config != nullptr && wxGetApp().app_config->get_bool(SETTING_WIN_SETTINGS_SCROLL_DOUBLE_BUFFER));
 #endif //__WINDOWS__
 
     m_left_sizer = new wxBoxSizer( wxVERTICAL );
@@ -564,8 +565,15 @@ void ParamsPanel::refresh_tabs()
 
 void ParamsPanel::clear_page()
 {
-    if (m_page_sizer)
-        m_page_sizer->Clear(true);
+    if (!m_page_sizer)
+        return;
+#ifdef __WXMSW__
+    // Cached TabPrint groups still own their wxSizer pointers; detach them so Clear(true) below
+    // never destroys a group sizer behind its OptionsGroup's back.
+    if (auto* print_tab = dynamic_cast<Tab*>(m_tab_print))
+        print_tab->detach_sizers_from(m_page_sizer);
+#endif
+    m_page_sizer->Clear(true);
 }
 
 
@@ -820,6 +828,12 @@ ParamsPanel::~ParamsPanel()
     Tab* cur_tab = dynamic_cast<Tab*> (m_current_tab);
     if (cur_tab)
         cur_tab->clear_pages();
+#ifdef __WXMSW__
+    // Cached (detached) Process pages are not children of m_page_sizer anymore; clear them too.
+    if (Tab* print_tab = dynamic_cast<Tab*>(m_tab_print))
+        if (print_tab != cur_tab)
+            print_tab->clear_pages();
+#endif
 }
 
 } // GUI

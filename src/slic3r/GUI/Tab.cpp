@@ -8,6 +8,7 @@
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
@@ -129,6 +130,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <chrono>
 #include <unordered_set>
 #include "slic3r/GUI/GUI_Utils.hpp"
 
@@ -337,16 +339,10 @@ void Tab::create_page_tree()
             m_tabctrl->SetFocus();
 #endif
             if (!m_disable_tree_sel_changed_event && !m_pages.empty()) {
-                if (m_page_switch_running)
-                    m_page_switch_planned = true;
-                else {
-                    m_page_switch_running = true;
-                    do {
-                        m_page_switch_planned = false;
-                        m_tabctrl->Update();
-                    } while (this->tree_sel_change_delayed(event));
-                    m_page_switch_running = false;
-                }
+                m_page_switch.run(m_active_page, [&] {
+                    m_tabctrl->Update();
+                    return tree_sel_change_delayed(event);
+                });
             }
         });
 
@@ -1217,8 +1213,16 @@ void Tab::OnActivate()
     //BBS: GUI refactor
     m_page_view->Freeze();
 
+#ifdef __WXMSW__
+    if (can_reuse_process_pages())
+        attach_cached_page_groups(m_active_page);
+#endif
     // create controls on active page
     activate_selected_page([](){});
+#ifdef __WXMSW__
+    if (can_reuse_process_pages() && m_active_page)
+        m_active_page->reload_config();
+#endif
     //BBS: GUI refactor
     //m_main_sizer->Layout();
     m_parent->Layout();
@@ -2198,6 +2202,13 @@ void Tab::msw_rescale()
     m_tabctrl->AssignImageList(m_icons);
 
     // rescale options_groups
+#ifdef __WXMSW__
+    if (can_reuse_process_pages()) {
+        for (auto& p : m_pages)
+            if (p && (p.get() == m_active_page || !p->build_pending()))
+                p->msw_rescale();
+    } else
+#endif
     if (m_active_page)
         m_active_page->msw_rescale();
 
@@ -2244,6 +2255,13 @@ void Tab::sys_color_changed()
     update_changed_tree_ui();
 
     // update options_groups
+#ifdef __WXMSW__
+    if (can_reuse_process_pages()) {
+        for (auto& p : m_pages)
+            if (p && (p.get() == m_active_page || !p->build_pending()))
+                p->sys_color_changed();
+    } else
+#endif
     if (m_active_page)
         m_active_page->sys_color_changed();
     if (m_extruder_switch)
@@ -8551,16 +8569,43 @@ void Tab::transfer_dirty_options(PresetCollection* presets, std::vector<std::str
         wxGetApp().get_tab(presets->type())->cache_config_diff(selected_options);
 }
 
+#ifdef __WXMSW__
+void Tab::clear_group_shells()
+{
+    // Detach group sizer shells from the shared view sizer first so m_parent->clear_page() cannot
+    // destroy them behind us. OptionsGroup::clear() nulls group->sizer and clears widget_sizer
+    // children, after which Clear(true) + delete on each shell finishes the cleanup identically.
+    std::vector<wxSizer*> group_sizers;
+    for (auto& p : m_pages)
+        for (auto& group : p->m_optgroups)
+            if (group->sizer) {
+                p->vsizer()->Detach(group->sizer);
+                group_sizers.push_back(group->sizer);
+            }
+    for (auto p : m_pages)
+        p->clear();
+    for (wxSizer* gs : group_sizers) {
+        gs->Clear(true);
+        delete gs;
+    }
+}
+#endif
+
 void Tab::clear_pages()
 {
     // invalidated highlighter, if any exists
     m_highlighter.invalidate();
+#ifdef __WXMSW__
+    clear_group_shells();
+#else
     // clear pages from the controlls
     for (auto p : m_pages)
         p->clear();
+#endif
     //BBS: clear page in Parent
     //m_page_sizer->Clear(true);
-    m_parent->clear_page();
+    if (m_parent)
+        m_parent->clear_page();
 
     // nulling pointers
     m_parent_preset_description_line = nullptr;
@@ -8572,6 +8617,56 @@ void Tab::clear_pages()
     m_compatible_prints.checkbox    = nullptr;
     m_compatible_prints.btn         = nullptr;
 }
+
+#ifdef __WXMSW__
+bool Tab::can_reuse_process_pages() const
+{
+    // Only the global Process tab (Quality/Strength/Speed/...) has stable pages independent of
+    // selected model objects. TabPrintModel and publish dialogs keep the rebuild path.
+    return !m_publish_host && this == wxGetApp().get_tab(Preset::TYPE_PRINT)
+        && wxGetApp().app_config != nullptr
+        && wxGetApp().app_config->get_bool(SETTING_WIN_PROCESS_PAGE_CACHE);
+}
+
+void Tab::detach_page_groups(Page* page)
+{
+    if (page == nullptr || page->vsizer() == nullptr)
+        return;
+    for (const auto& group : page->m_optgroups)
+        if (group->sizer) {
+            page->vsizer()->Show(group->sizer, false, true);
+            page->vsizer()->Detach(group->sizer);
+        }
+}
+
+void Tab::attach_cached_page_groups(Page* page)
+{
+    if (page == nullptr || page->vsizer() == nullptr)
+        return;
+    // Re-attach already-built groups in page order. Page::activate_group() skips groups that
+    // already have a sizer and appends any not-yet-built groups after these in the same order.
+    for (const auto& group : page->m_optgroups)
+        if (group->sizer) {
+            page->vsizer()->Detach(group->sizer);
+            page->vsizer()->Add(group->sizer, 0, wxEXPAND | (group->is_legend_line() ? (wxLEFT | wxTOP) : wxALL), page->parent()->FromDIP(5));
+            // attach_cached_page_groups re-shows after detach; toggle_options()/update_visibility()
+            // below re-hide individual rows that should be hidden in the current mode.
+            group->Show(true);
+        }
+}
+
+void Tab::detach_sizers_from(wxSizer* target)
+{
+    if (target == nullptr)
+        return;
+    for (const auto& page : m_pages)
+        for (const auto& group : page->m_optgroups)
+            if (group->sizer) {
+                target->Show(group->sizer, false, true);
+                target->Detach(group->sizer);
+            }
+}
+#endif
 
 //BBS: GUI refactor: unselect current item
 void Tab::unselect_tree_item()
@@ -8695,10 +8790,18 @@ bool Tab::update_current_page_in_background(int& item)
 
         // clear pages from the controlls
         // BBS: fix after new layout, clear page in backgroud
+#ifdef __WXMSW__
+        clear_group_shells();
+#else
         for (auto p : m_pages)
             p->clear();
+#endif
         if (m_parent->is_active_and_shown_tab((wxPanel*)this))
             m_parent->clear_page();
+#ifdef __WXMSW__
+        if (can_reuse_process_pages())
+            m_active_page = nullptr;
+#endif
 
         update_undo_buttons();
 
@@ -8789,8 +8892,23 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
     if (m_active_page == page)
         return false;
 
+#ifdef __WXMSW__
+    Page* outgoing_page = m_active_page;
+#endif
     m_active_page = page;
     update_variant_sizer_visibility();
+
+#ifdef __WXMSW__
+    static const bool profile_switch = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto switch_start = std::chrono::steady_clock::now();
+    bool timing_reused = false;
+    ScopeGuard switch_timer([&]() {
+        if (profile_switch) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - switch_start).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings page switch title=\"" << page->title().ToUTF8().data() << "\" reuse=" << timing_reused << " ms=" << ms;
+        }
+    });
+#endif
 
     auto throw_if_canceled = std::function<void()>([this](){
 #ifdef WIN32
@@ -8798,7 +8916,7 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
             //TODO: remove this call currently, after refactor, there is Paint event in the queue
             //this call will cause OnPaint immediately, which will cause crash
             //wxCheckForInterrupt(m_tabctrl);
-            if (m_page_switch_planned)
+            if (m_page_switch.pending())
                 throw UIBuildCanceled();
 #else // WIN32
             (void)this; // silence warning
@@ -8807,13 +8925,35 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
 
     try {
         m_page_view->Freeze();
+#ifdef __WXMSW__
+        const bool reuse_pages = can_reuse_process_pages() && outgoing_page != nullptr;
+        if (reuse_pages) {
+            timing_reused = true;
+            m_highlighter.invalidate();
+            detach_page_groups(outgoing_page);
+            attach_cached_page_groups(page);
+        } else
+#endif
         // clear pages from the controls
         clear_pages();
         throw_if_canceled();
 
         //BBS: GUI refactor
-        if (m_publish_host || (wxGetApp().mainframe!=nullptr && wxGetApp().mainframe->is_active_and_shown_tab(m_parent)))
+        if (m_publish_host || (wxGetApp().mainframe!=nullptr && wxGetApp().mainframe->is_active_and_shown_tab(m_parent))) {
             activate_selected_page(throw_if_canceled);
+#ifdef __WXMSW__
+            // Reload after toggle_options() updates dynamic choice lists (support_style, brim_type, ...).
+            if (reuse_pages)
+                page->reload_config();
+#endif
+        }
+#ifdef __WXMSW__
+        else if (reuse_pages) {
+            toggle_options();
+            page->update_visibility(m_mode, true);
+            page->reload_config();
+        }
+#endif
 
         #ifdef __linux__
             no_updates.reset(nullptr);
@@ -8831,6 +8971,11 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
 
         m_page_view->Thaw();
     } catch (const UIBuildCanceled&) {
+#ifdef __WXMSW__
+        if (can_reuse_process_pages())
+            clear_pages();
+        else
+#endif
 	    if (m_active_page)
 		    m_active_page->clear();
         m_page_view->Thaw();

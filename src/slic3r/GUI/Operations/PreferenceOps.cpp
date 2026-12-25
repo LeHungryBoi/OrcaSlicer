@@ -209,6 +209,21 @@ std::vector<Preference> build_table()
            "Blue-weak: tritanopia and tritanomaly")}
     );
 
+#ifdef _WIN32
+    //// GENERAL > Settings sidebar
+    t.section(kGeneral, L("Settings sidebar"));
+    t.checkbox(SETTING_WIN_PROCESS_PAGE_CACHE, L("Reuse open Process pages when switching tabs"),
+               {L("Switches between Quality, Strength, Speed and other Process pages by hiding built pages "
+                  "instead of destroying and recreating every control, reducing tab-switch delays on Windows.\n\n"
+                  "Disable it if controls on a Process page stop refreshing.")})
+        .fallback = "true";
+    t.checkbox(SETTING_WIN_SETTINGS_SCROLL_DOUBLE_BUFFER, L("Use double-buffering in the settings list"),
+               {L("Paints the left settings list into an offscreen buffer on Windows. On some setups this "
+                  "makes scrolling through parameters laggy; enable it only if turning it off causes flicker.")})
+        .restart_needed = true;
+    table.back().note = L("(Requires restart)");
+#endif
+
     //// GENERAL > Features
     t.section(kGeneral, L("Features"));
     t.checkbox("enable_multi_machine", L("Multi device management"),

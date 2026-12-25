@@ -47,6 +47,7 @@
 #include "ConfigManipulation.hpp"
 #include "OptionsGroup.hpp"
 #include "OptionStateRegistry.hpp"
+#include "SettingsPageSwitch.hpp"
 #include "Operations/Outcome.hpp"
 #include "libslic3r/Preset.hpp"
 //BBS: GUI refactor
@@ -334,8 +335,7 @@ protected:
     std::optional<ConfigOptionStrings> m_cache_printer_plugins;
 
 
-	bool				m_page_switch_running = false;
-	bool				m_page_switch_planned = false;
+    SettingsPageSwitch m_page_switch;
 
     bool				m_is_timelapse_wipe_tower_already_prompted = false;
 
@@ -469,6 +469,13 @@ public:
     DirtyPresetAnswer m_dirty_preset_answer = DirtyPresetAnswer::Ask;
 
     virtual void    clear_pages();
+#ifdef __WXMSW__
+    bool            can_reuse_process_pages() const;
+    void            attach_cached_page_groups(Page* page);
+    void            detach_page_groups(Page* page);
+    void            detach_sizers_from(wxSizer* target);
+    void            clear_group_shells();
+#endif
     virtual void    update_description_lines();
     virtual void    activate_selected_page(std::function<void()> throw_if_canceled);
 
