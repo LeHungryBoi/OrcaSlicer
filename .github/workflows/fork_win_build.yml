@@ -24,7 +24,7 @@ jobs:
   build:
     name: Build Windows x64 portable
     runs-on: windows-2025-vs2026
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,6 +50,32 @@ jobs:
           if (-not (Test-Path deps\build\OrcaSlicer_dep\usr\local)) {
               throw "Dependency prefix missing after extraction"
           }
+          # Dep .pc/.cmake files were generated on the authoring machine and bake in its absolute prefix.
+          # Rewrite that prefix to the runner's deps path (byte-safe Latin1 round trip keeps file encodings intact).
+          $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+          $newPrefix = ((Resolve-Path deps\build).Path -replace '\\', '/')
+          $oldPrefixes = @(
+              'D:/8G_Project/OrcaSlicer/deps/build',
+              'D:\8G_Project\OrcaSlicer\deps\build',
+              'D:\\8G_Project\\OrcaSlicer\\deps\\build'
+          )
+          $rewritten = 0
+          Get-ChildItem deps\build\OrcaSlicer_dep -Recurse -File | Where-Object {
+              $_.Extension -in '.pc', '.cmake', '.h', '.bat', '.pl' -or $_.Name -eq 'curl-config'
+          } | ForEach-Object {
+              $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+              $text = $latin1.GetString($bytes)
+              $updated = $text
+              foreach ($old in $oldPrefixes) { $updated = $updated.Replace($old, $newPrefix) }
+              if ($updated -ne $text) {
+                  [System.IO.File]::WriteAllBytes($_.FullName, $latin1.GetBytes($updated))
+                  $rewritten++
+              }
+          }
+          Write-Host "Rewrote hardcoded dep prefix in $rewritten files -> $newPrefix"
+          if ($rewritten -eq 0) { throw "No dependency metadata files were rewritten; was the deps archive layout changed?" }
+          $stale = Select-String -Path (Get-ChildItem deps\build\OrcaSlicer_dep -Recurse -File -Include *.pc, *.cmake, *.h | ForEach-Object FullName) -Pattern '8G_Project' -List
+          if ($stale) { throw "Hardcoded authoring-machine path still present in: $($stale.Path -join ', ')" }
 
       - name: Configure slicer (Release, MSVC v145)
         shell: pwsh
