@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+> **Personal fork (`LeHungryBoi/OrcaSlicer`):** Read and update [FORK_MAINTENANCE.md](FORK_MAINTENANCE.md) before editing GUI/rendering code or merging upstream. Do not include this block or that file in PRs to official `OrcaSlicer/OrcaSlicer`.
+
 OrcaSlicer — open-source C++17 3D slicer. wxWidgets GUI, CMake build system.
 
 ## Build Commands
