@@ -197,7 +197,13 @@ $env:PATH = "D:\BuildTools\StrawberryPerl\perl\bin;D:\BuildTools\StrawberryPerl\
 & .\build_win.bat -d -s --config release --tests -j 16
 
 # Slicer-only incremental rebuild after editing C++ (deps already built):
-& .\build_win.bat -s --config release --tests -j 16
+# WARNING on this 24 GB RAM machine (36 GB commit limit): build_win.bat with MSBuild passes
+# NO -m count to MSBuild, so /m launches ~16 projects in parallel EACH with CL_MPCount cl.exe
+# processes. That spawns ~250 cl.exe instances and fails with C3859 / C1076 (PCH virtual memory).
+# Cap MSBuild project parallelism (-m:2) AND per-project cl.exe count (CL_MPCount=4):
+$env:CL_MPCount = '4'
+& D:\BuildTools\CMake\bin\cmake.exe --build build --config Release --target ALL_BUILD --parallel 2
+$env:CL_MPCount = $null
 
 # Stage a self-contained runnable folder (NO NSIS needed — runs cmake --install only):
 & .\build_win.bat -s --config release -i -j 16
