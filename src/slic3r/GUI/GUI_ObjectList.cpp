@@ -4204,7 +4204,12 @@ void ObjectList::part_selection_changed()
     psel_lap("update_min_height");
 
     Sidebar& panel = wxGetApp().sidebar();
+#ifndef __WXMSW__
+    // On Windows wxWindowBase::Freeze()/Thaw() recurse into every descendant HWND (preset
+    // combos, tab strips and all built settings controls), costing ~50 ms each. Everything
+    // below updates synchronously inside this handler and paints once on return.
     panel.Freeze();
+#endif
     psel_lap("sidebar_freeze");
 
 
@@ -4224,7 +4229,9 @@ void ObjectList::part_selection_changed()
 
     panel.Layout();
     psel_lap("layout");
+#ifndef __WXMSW__
     panel.Thaw();
+#endif
     psel_lap("thaw");
 }
 
