@@ -1131,7 +1131,8 @@ Slic3r::GUI::PageShp Tab::add_options_page(const wxString& title, const std::str
     // Initialize the page.
     //BBS: GUI refactor
 #ifdef __WXMSW__
-    const bool use_page_panel = !m_publish_host && m_type == Preset::TYPE_PRINT;
+    const bool use_page_panel = !m_publish_host
+        && (m_type == Preset::TYPE_PRINT || is_sidebar_object_tab(this));
 #else
     const bool use_page_panel = false;
 #endif
@@ -1264,10 +1265,16 @@ void Tab::OnActivate()
     act_lap("freeze");
 
 #ifdef __WXMSW__
-    if (can_reuse_process_pages())
+    const bool object_panel_page = sidebar_object_cache_enabled() && is_sidebar_object_tab(this)
+        && m_active_page && m_active_page->panel();
+    if (m_active_page && m_active_page->panel()) {
+        for (const auto& p : m_pages)
+            if (p.get() != m_active_page)
+                show_cached_page_panel(p.get(), false);
         show_cached_page_panel(m_active_page, true);
+    }
 #endif
-    // create controls on active page
+    // create controls on active page (Page::activate skips groups already built in a cached panel)
     activate_selected_page([](){});
     act_lap("activate_selected");
 #ifdef __WXMSW__
@@ -1275,6 +1282,8 @@ void Tab::OnActivate()
         m_active_page->reload_config();
         m_active_page->set_applied_version(m_settings_version);
         m_active_page->set_prebuild_prepared(true);
+    } else if (object_panel_page) {
+        reload_config();
     }
 #endif
     act_lap("reload_config");
@@ -1283,7 +1292,7 @@ void Tab::OnActivate()
     m_parent->Layout();
     act_lap("parent_layout");
 #ifdef __WXMSW__
-    if (can_reuse_process_pages() && m_active_page && m_active_page->panel()) {
+    if (m_active_page && m_active_page->panel()) {
         m_active_page->panel()->Layout();
         m_page_view->Layout();
         m_page_view->FitInside();
@@ -2287,6 +2296,11 @@ void Tab::msw_rescale()
 
     // rescale options_groups
 #ifdef __WXMSW__
+    if (sidebar_object_cache_enabled() && is_sidebar_object_tab(this)) {
+        for (auto& p : m_pages)
+            if (p && !p->build_pending())
+                p->msw_rescale();
+    }
     if (can_reuse_process_pages()) {
         for (auto& p : m_pages)
             if (p && (p.get() == m_active_page || !p->build_pending()))
@@ -2340,6 +2354,11 @@ void Tab::sys_color_changed()
 
     // update options_groups
 #ifdef __WXMSW__
+    if (sidebar_object_cache_enabled() && is_sidebar_object_tab(this)) {
+        for (auto& p : m_pages)
+            if (p && !p->build_pending())
+                p->sys_color_changed();
+    }
     if (can_reuse_process_pages()) {
         for (auto& p : m_pages)
             if (p && (p.get() == m_active_page || !p->build_pending()))
@@ -9098,7 +9117,8 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
         // Cached Global Process pages live in their own container panels: detach/hide the
         // panels instead of destroying all their controls, and skip Freeze/Thaw (each costs
         // tens of ms on MSW; the swap completes atomically inside this handler).
-        const bool keep_outgoing_cache = current_tab && current_tab->can_reuse_process_pages();
+        const bool keep_outgoing_cache = current_tab && (current_tab->can_reuse_process_pages()
+            || (sidebar_object_cache_enabled() && is_sidebar_object_tab(current_tab)));
         const bool skip_freeze = keep_outgoing_cache || can_reuse_process_pages();
 #else
         const bool keep_outgoing_cache = false;
@@ -9190,13 +9210,20 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
     bool view_frozen = false;
     try {
 #ifdef __WXMSW__
-        const bool reuse_pages = can_reuse_process_pages() && outgoing_page != nullptr;
-        const bool skip_refresh = reuse_pages && page->panel() && !page->build_pending() && !page->visibility_pending()
+        const bool reuse_pages = (can_reuse_process_pages()
+            || (sidebar_object_cache_enabled() && is_sidebar_object_tab(this))) && outgoing_page != nullptr;
+        const bool skip_refresh = can_reuse_process_pages() && reuse_pages && page->panel()
+            && !page->build_pending() && !page->visibility_pending()
             && page->applied_version() == m_settings_version;
         if (reuse_pages) {
             timing_reused = true;
             m_highlighter.invalidate();
             lap("invalidate");
+            if (!can_reuse_process_pages()) {
+                for (const auto& p : m_pages)
+                    if (p.get() != page)
+                        show_cached_page_panel(p.get(), false);
+            }
             if (outgoing_page->panel())
                 show_cached_page_panel(outgoing_page, false);
             else
@@ -9218,7 +9245,9 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
             // clear pages from the controls
             clear_pages();
 #ifdef __WXMSW__
-            if (can_reuse_process_pages() && page->panel()) {
+            // Panel-backed pages build inside their own container panel; make sure that panel
+            // is attached and visible even when the reuse preference is off.
+            if (page->panel()) {
                 for (const auto& p : m_pages)
                     if (p.get() != page)
                         show_cached_page_panel(p.get(), false);
@@ -10692,6 +10721,26 @@ void Tab::set_tooltips_text()
 }
 
 //BBS: GUI refactor
+#ifdef __WXMSW__
+namespace
+{
+// The four sidebar model/plate settings tabs live in the main ParamsPanel and can cache their
+// built pages in per-page container panels just like the global Process tab. Publish-hosted
+// tabs and other tabs keep the destroy/rebuild path.
+bool is_sidebar_object_tab(const Tab* tab)
+{
+    return tab != nullptr && !tab->is_publish_host()
+        && (tab->type() == Preset::TYPE_MODEL || tab->type() == Preset::TYPE_PLATE);
+}
+
+bool sidebar_object_cache_enabled()
+{
+    return wxGetApp().app_config != nullptr
+        && wxGetApp().app_config->get_bool(SETTING_WIN_PROCESS_PAGE_CACHE);
+}
+}
+#endif
+
 Page::Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner, bool use_page_panel) :
         m_tab_owner(tab_owner),
         m_parent(parent),

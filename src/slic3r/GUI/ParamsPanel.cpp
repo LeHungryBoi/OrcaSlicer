@@ -623,10 +623,13 @@ void ParamsPanel::clear_page()
     if (!m_page_sizer)
         return;
 #ifdef __WXMSW__
-    // Cached TabPrint groups still own their wxSizer pointers; detach them so Clear(true) below
-    // never destroys a group sizer behind its OptionsGroup's back.
-    if (auto* print_tab = dynamic_cast<Tab*>(m_tab_print))
-        print_tab->detach_sizers_from(m_page_sizer);
+    // Cached page panels (Process and model/plate tabs) and group sizers are still owned by
+    // their OptionsGroup/Page; detach all of them so Clear(true) below never destroys a sizer
+    // or panel behind its owner's back.
+    for (wxPanel* panel : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer}) {
+        if (auto* tab = dynamic_cast<Tab*>(panel))
+            tab->detach_sizers_from(m_page_sizer);
+    }
 #endif
     m_page_sizer->Clear(true);
 }
@@ -924,10 +927,13 @@ ParamsPanel::~ParamsPanel()
     if (cur_tab)
         cur_tab->clear_pages();
 #ifdef __WXMSW__
-    // Cached (detached) Process pages are not children of m_page_sizer anymore; clear them too.
-    if (Tab* print_tab = dynamic_cast<Tab*>(m_tab_print))
-        if (print_tab != cur_tab)
-            print_tab->clear_pages();
+    // Cached (detached) Process and model/plate panels are not in m_page_sizer anymore; clear
+    // their group sizers too so nothing is left holding destroyed control pointers.
+    for (wxPanel* panel : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer}) {
+        if (Tab* tab = dynamic_cast<Tab*>(panel))
+            if (tab != cur_tab)
+                tab->clear_pages();
+    }
 #endif
 }
 
