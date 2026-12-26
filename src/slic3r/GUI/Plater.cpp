@@ -33,6 +33,7 @@
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
+#include <chrono>
 #include "libslic3r/CommonDefs.hpp"
 #include "libslic3r/TriangleSelector.hpp"
 #include <cstdio>
@@ -7233,14 +7234,32 @@ void Sidebar::update_ui_from_settings()
 
 bool Sidebar::show_object_list(bool show) const
 {
+#ifdef __WXMSW__
+    static const bool profile_sol = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto sol_t0 = std::chrono::steady_clock::now();
+    auto sol_lap = [&](const char* phase) {
+        if (profile_sol) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sol_t0).count();
+            BOOST_LOG_TRIVIAL(info) << "show_object_list detail phase=" << phase << " show=" << show << " ms=" << ms;
+        }
+    };
+#else
+    auto sol_lap = [](const char*) {};
+#endif
     p->m_search_bar->Show(show);
-    if (!p->m_object_list->Show(show))
+    sol_lap("search_bar_show");
+    if (!p->m_object_list->Show(show)) {
+        sol_lap("list_show_unchanged");
         return false;
+    }
+    sol_lap("list_show_changed");
     if (!show)
         p->object_layers->Show(false);
     else
         p->m_object_list->part_selection_changed();
+    sol_lap("part_sel_or_layers");
     p->scrolled->Layout();
+    sol_lap("scrolled_layout");
     return true;
 }
 

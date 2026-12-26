@@ -1242,8 +1242,21 @@ void Tab::OnActivate()
     }
 #endif
 
+#ifdef __WXMSW__
+    static const bool profile_act = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto act_t0 = std::chrono::steady_clock::now();
+    auto act_lap = [&](const char* phase) {
+        if (profile_act) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - act_t0).count();
+            BOOST_LOG_TRIVIAL(info) << "OnActivate detail phase=" << phase << " ms=" << ms;
+        }
+    };
+#else
+    auto act_lap = [](const char*) {};
+#endif
     //BBS: GUI refactor
     m_page_view->Freeze();
+    act_lap("freeze");
 
 #ifdef __WXMSW__
     if (can_reuse_process_pages())
@@ -1251,6 +1264,7 @@ void Tab::OnActivate()
 #endif
     // create controls on active page
     activate_selected_page([](){});
+    act_lap("activate_selected");
 #ifdef __WXMSW__
     if (can_reuse_process_pages() && m_active_page) {
         m_active_page->reload_config();
@@ -1258,9 +1272,11 @@ void Tab::OnActivate()
         m_active_page->set_prebuild_prepared(true);
     }
 #endif
+    act_lap("reload_config");
     //BBS: GUI refactor
     //m_main_sizer->Layout();
     m_parent->Layout();
+    act_lap("parent_layout");
 #ifdef __WXMSW__
     if (can_reuse_process_pages() && m_active_page && m_active_page->panel()) {
         m_active_page->panel()->Layout();
@@ -1268,6 +1284,7 @@ void Tab::OnActivate()
         m_page_view->FitInside();
     }
 #endif
+    act_lap("panel_view_layout");
 
 #ifdef _MSW_DARK_MODE
     // Because of DarkMode we use our own Notebook (inherited from wxSiplebook) instead of wxNotebook
@@ -1283,9 +1300,11 @@ void Tab::OnActivate()
     }*/
 #endif // _MSW_DARK_MODE
     Refresh();
+    act_lap("refresh");
 
     //BBS: GUI refactor
     m_page_view->Thaw();
+    act_lap("thaw");
 }
 
 void Tab::update_label_colours()
