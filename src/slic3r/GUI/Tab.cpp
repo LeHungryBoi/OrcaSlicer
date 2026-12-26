@@ -1255,7 +1255,12 @@ void Tab::OnActivate()
     auto act_lap = [](const char*) {};
 #endif
     //BBS: GUI refactor
+#ifndef __WXMSW__
+    // On Windows Freeze()/Thaw() walk every child wxWindow in m_page_view (including all
+    // hidden cached Process panels and their thousands of controls), costing ~50 ms each.
+    // Callers update synchronously inside one handler and paint once on return.
     m_page_view->Freeze();
+#endif
     act_lap("freeze");
 
 #ifdef __WXMSW__
@@ -1303,7 +1308,9 @@ void Tab::OnActivate()
     act_lap("refresh");
 
     //BBS: GUI refactor
+#ifndef __WXMSW__
     m_page_view->Thaw();
+#endif
     act_lap("thaw");
 }
 
