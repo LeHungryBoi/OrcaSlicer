@@ -4598,6 +4598,12 @@ void MainFrame::prebuild_pages_when_idle()
     m_prebuild_started = true;
 }
 
+void MainFrame::wake_idle_prebuild()
+{
+    if (m_prebuild_started)
+        m_idle.start();
+}
+
 //BBS
 void MainFrame::jump_to_monitor(std::string dev_id)
 {

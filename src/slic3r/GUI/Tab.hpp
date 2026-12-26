@@ -95,6 +95,9 @@ class Page: public std::enable_shared_from_this<Page>// : public wxScrolledWindo
     // Settings version this page's controls were last refreshed to; matches Tab::m_settings_version
     // while nothing changed that could make the page stale.
     uint64_t        m_applied_version = 0;
+    // Set once the idle prebuild has fully prepared this cached page for the current settings
+    // version, so its first click takes the fast skip-refresh path.
+    bool            m_prebuild_prepared = false;
 #ifdef __WXMSW__
     // Container panel for cached Process pages: hiding/showing one window replaces hiding/showing
     // every group's controls one by one on a page switch.
@@ -137,6 +140,8 @@ public:
     bool        visibility_pending() const { return !m_visibility_applied; }
     uint64_t    applied_version() const { return m_applied_version; }
     void        set_applied_version(uint64_t version) { m_applied_version = version; }
+    bool        prebuild_prepared() const { return m_prebuild_prepared; }
+    void        set_prebuild_prepared(bool prepared) { m_prebuild_prepared = prepared; }
     void        clear();
     void        msw_rescale();
     void        sys_color_changed();
@@ -357,7 +362,12 @@ protected:
     // Bumped whenever cached Process pages may be stale (preset/config/mode change). A cached page
     // whose applied version matches needs no toggle_options/update_visibility/reload_config on show.
     uint64_t            m_settings_version{ 1 };
-    void                mark_settings_changed() { ++m_settings_version; }
+    void                mark_settings_changed();
+    // Idle prebuild prepares inactive cached pages through the same toggle/visibility path as an
+    // activation; this temporarily redirects option lookups/toggles to that page.
+    Page*               m_toggle_page = nullptr;
+    Page*               option_target_page() const { return m_toggle_page ? m_toggle_page : m_active_page; }
+    void                prepare_cached_page(Page* page);
 
     bool				m_is_timelapse_wipe_tower_already_prompted = false;
 

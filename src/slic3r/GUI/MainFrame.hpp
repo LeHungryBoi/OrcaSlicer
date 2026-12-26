@@ -488,6 +488,8 @@ public:
     // Builds the lazy tab pages while the user is idle; post_init() calls it once.
     void        prebuild_pages_when_idle();
     bool        prebuild_pending() const { return m_idle.pending(); }
+    // Restarts the idle queue when a settings change makes cached pages stale again.
+    void        wake_idle_prebuild();
     bool        Show(bool show = true) override;
     int         get_calibration_curr_tab();
     void        select_view(const std::string& direction);

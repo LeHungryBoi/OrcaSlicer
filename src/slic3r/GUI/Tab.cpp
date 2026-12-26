@@ -1228,6 +1228,7 @@ void Tab::OnActivate()
     if (can_reuse_process_pages() && m_active_page) {
         m_active_page->reload_config();
         m_active_page->set_applied_version(m_settings_version);
+        m_active_page->set_prebuild_prepared(true);
     }
 #endif
     //BBS: GUI refactor
@@ -2108,6 +2109,14 @@ void Tab::apply_preset_config_values(const std::vector<std::pair<std::string, st
     update();
 }
 
+void Tab::mark_settings_changed()
+{
+    ++m_settings_version;
+    // Let the idle queue refresh the cached inactive Process pages in the background.
+    if (wxGetApp().mainframe != nullptr)
+        wxGetApp().mainframe->wake_idle_prebuild();
+}
+
 // Reload current $self->{config} (aka $self->{presets}->edited_preset->config) into the UI fields.
 void Tab::reload_config()
 {
@@ -2133,6 +2142,11 @@ void Tab::update_mode()
     update_visibility();
 
     update_changed_tree_ui();
+#ifdef __WXMSW__
+    // update_visibility() just refreshed the active cached page's rows for the new mode.
+    if (m_active_page && m_active_page->panel() && m_active_page->prebuild_prepared())
+        m_active_page->set_applied_version(m_settings_version);
+#endif
 }
 
 void Tab::notify_rules_applied()
@@ -2293,12 +2307,14 @@ void Tab::sys_color_changed()
 
 Field* Tab::get_field(const t_config_option_key& opt_key, int opt_index/* = -1*/) const
 {
-    return m_active_page ? m_active_page->get_field(opt_key, opt_index) : nullptr;
+    Page* page = option_target_page();
+    return page ? page->get_field(opt_key, opt_index) : nullptr;
 }
 
 Line* Tab::get_line(const t_config_option_key& opt_key)
 {
-    return m_active_page ? m_active_page->get_line(opt_key) : nullptr;
+    Page* page = option_target_page();
+    return page ? page->get_line(opt_key) : nullptr;
 }
 
 std::pair<OG_CustomCtrl*, bool*> Tab::get_custom_ctrl_with_blinking_ptr(const t_config_option_key& opt_key, int opt_index/* = -1*/)
@@ -2354,9 +2370,10 @@ static void update_option_tooltip(Field* field, const wxString& availability)
 void Tab::toggle_option(const std::string& opt_key, bool toggle, int opt_index, const wxString& reason)
 {
     m_option_state_registry.set_enabled(opt_key, toggle, reason);
-    if (!m_active_page)
+    Page* page = option_target_page();
+    if (!page)
         return;
-    Field* field = m_active_page->get_field(opt_key, opt_index);
+    Field* field = page->get_field(opt_key, opt_index);
     if (field)
         field->toggle(toggle);
     update_option_tooltip(field, m_option_state_registry.description(opt_key));
@@ -4115,7 +4132,8 @@ void TabPrint::update_description_lines()
 
 void TabPrint::toggle_options()
 {
-    if (!m_active_page) return;
+    Page* target_page = option_target_page();
+    if (!target_page) return;
     // BBS: whether the preset is Bambu Lab printer
     if (m_preset_bundle) {
         bool is_BBL_printer = wxGetApp().preset_bundle->is_bbl_vendor();
@@ -4130,7 +4148,7 @@ void TabPrint::toggle_options()
             _L("The selected printer does not support multiple bed types."));
     }
 
-    Field *field = m_active_page->get_field("support_style");
+    Field *field = target_page->get_field("support_style");
     auto   support_type = m_config->opt_enum<SupportType>("support_type");
     if (auto choice = dynamic_cast<Choice*>(field)) {
         auto def = print_config_def.get("support_style");
@@ -4155,7 +4173,7 @@ void TabPrint::toggle_options()
     // on belt printers.  Same pattern as support_style above: the field owns a copy of the
     // option definition, and Choice maps the combobox selection straight onto that copy's
     // enum_values, so rewriting both together keeps the mapping correct.
-    field = m_active_page->get_field("brim_type");
+    field = target_page->get_field("brim_type");
     if (auto choice = dynamic_cast<Choice *>(field)) {
         bool is_belt_printer = false;
         if (m_preset_bundle) {
@@ -4188,7 +4206,7 @@ void TabPrint::toggle_options()
     }
 
     // BBL printers do not support cone wipe tower
-    field = m_active_page->get_field("wipe_tower_wall_type");
+    field = target_page->get_field("wipe_tower_wall_type");
     if (auto choice = dynamic_cast<Choice*>(field)) {
         auto def = print_config_def.get("wipe_tower_wall_type");
         std::vector<int> enum_set_bbl      = {wtwRectangle, wtwRib};
@@ -8778,10 +8796,32 @@ bool Tab::cached_pages_prebuild_pending() const
         && std::any_of(m_pages.begin(), m_pages.end(), [](const PageShp& p) { return p && p->panel() != nullptr; });
     if (has_page_panels)
         for (const auto& p : m_pages)
-            if (p && p.get() != m_active_page && p->build_pending())
+            if (p && p.get() != m_active_page
+                && (p->build_pending() || !p->prebuild_prepared() || p->visibility_pending()
+                    || p->applied_version() != m_settings_version))
                 return true;
 #endif
     return false;
+}
+
+void Tab::prepare_cached_page(Page* page)
+{
+    if (page == nullptr)
+        return;
+#ifdef __WXMSW__
+    m_toggle_page = page;
+    ScopeGuard reset_toggle_page([this]() { m_toggle_page = nullptr; });
+    if (page->title() != "Dependencies")
+        toggle_options();
+    page->update_visibility(m_mode, true);
+    page->reload_config();
+    update_changed_ui();
+    page->refresh();
+    page->set_applied_version(m_settings_version);
+    page->set_prebuild_prepared(true);
+#else
+    (void)page;
+#endif
 }
 
 bool Tab::prebuild_cached_pages_step()
@@ -8789,12 +8829,21 @@ bool Tab::prebuild_cached_pages_step()
 #ifdef __WXMSW__
     const bool has_page_panels = !m_publish_host && m_type == Preset::TYPE_PRINT
         && std::any_of(m_pages.begin(), m_pages.end(), [](const PageShp& p) { return p && p->panel() != nullptr; });
-    if (has_page_panels)
+    if (has_page_panels) {
+        // Build every group first, then prepare each page (toggle_options/visibility/reload) in
+        // its own idle unit so the first click already takes the skip-refresh path.
         for (const auto& p : m_pages)
             if (p && p.get() != m_active_page && p->build_pending()) {
                 p->build_step(m_mode);
+                return cached_pages_prebuild_pending();
+            }
+        for (const auto& p : m_pages)
+            if (p && p.get() != m_active_page && !p->build_pending()
+                && (!p->prebuild_prepared() || p->visibility_pending() || p->applied_version() != m_settings_version)) {
+                prepare_cached_page(p.get());
                 break;
             }
+    }
 #endif
     return cached_pages_prebuild_pending();
 }
@@ -9124,8 +9173,10 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
             lap("thaw");
         }
 #ifdef __WXMSW__
-        if (can_reuse_process_pages())
+        if (can_reuse_process_pages()) {
             page->set_applied_version(m_settings_version);
+            page->set_prebuild_prepared(true);
+        }
 #endif
     } catch (const UIBuildCanceled&) {
 #ifdef __WXMSW__
@@ -10679,6 +10730,7 @@ void Page::clear()
     m_page_title = NULL;
     m_visibility_applied = false;
     m_applied_version = 0;
+    m_prebuild_prepared = false;
 }
 
 void Page::msw_rescale()

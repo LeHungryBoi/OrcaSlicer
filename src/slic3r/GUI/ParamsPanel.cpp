@@ -36,6 +36,9 @@
 #include <wx/anybutton.h>
 #include <wx/timer.h>
 #include <cstddef>
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <boost/log/trivial.hpp>
 #include <boost/format.hpp>
 #include <wx/wupdlock.h>
@@ -349,7 +352,8 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                                wxDefaultSize,
                                wxVSCROLL            // hide hori-bar will cause hidden field mis-position
                                | wxTAB_TRAVERSAL    // Allows for traversal via tab key
-                            ) 
+                            )
+            , m_scroll_timer(this)
         {
             // ShowScrollBar(GetHandle(), SB_BOTH, FALSE);
             Bind(wxEVT_SCROLL_CHANGED, [this](auto &e) {
@@ -357,6 +361,11 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                 if (child != this)
                     EnsureVisible(child);
             });
+            // wxScrollHelper turns one wheel notch into linesPerAction separate line-scroll events,
+            // each doing Update() + ScrollWindow() over the page's controls. Coalesce the wheel
+            // delta and scroll once per burst so fast wheel turns keep up with the hand.
+            Bind(wxEVT_MOUSEWHEEL, &PageScrolledWindow::onMouseWheel, this);
+            Bind(wxEVT_TIMER, &PageScrolledWindow::onScrollTimer, this);
         }
         virtual bool ShouldScrollToChildOnFocus(wxWindow *child)
         {
@@ -407,6 +416,52 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             }
             Scroll(startx, starty);
         }
+    private:
+        void onMouseWheel(wxMouseEvent& event)
+        {
+            if (event.GetWheelAxis() != wxMOUSE_WHEEL_VERTICAL) {
+                event.Skip();
+                return;
+            }
+            m_wheel_rotation += event.GetWheelRotation();
+            const int delta = event.GetWheelDelta() > 0 ? event.GetWheelDelta() : 120;
+            int lines = m_wheel_rotation / delta;
+            m_wheel_rotation -= lines * delta;
+            if (lines == 0)
+                return;
+            if (event.IsPageScroll()) {
+                int stepx = 0, stepy = 0;
+                GetScrollPixelsPerUnit(&stepx, &stepy);
+                const int page_lines = stepy > 0 ? std::max(1, GetClientSize().y / stepy) : 1;
+                lines = lines > 0 ? page_lines : -page_lines;
+            } else {
+                lines *= event.GetLinesPerAction() > 0 ? event.GetLinesPerAction() : 3;
+            }
+            // A positive rotation scrolls toward the top.
+            m_pending_scroll_lines -= lines;
+            if (!m_scroll_timer.IsRunning())
+                m_scroll_timer.StartOnce(1);
+        }
+        void onScrollTimer(wxTimerEvent&)
+        {
+            const int lines = m_pending_scroll_lines;
+            m_pending_scroll_lines = 0;
+            if (lines == 0)
+                return;
+            int x = 0, y = 0;
+            GetViewStart(&x, &y);
+            const auto t0 = std::chrono::steady_clock::now();
+            Scroll(-1, y + lines);
+            if (std::getenv("ORCA_PROFILE_SCROLL") != nullptr) {
+                int nx = 0, ny = 0;
+                GetViewStart(&nx, &ny);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                BOOST_LOG_TRIVIAL(info) << "Settings scroll lines=" << lines << " from=" << y << " to=" << ny << " ms=" << ms;
+            }
+        }
+        int      m_wheel_rotation{ 0 };
+        int      m_pending_scroll_lines{ 0 };
+        wxTimer  m_scroll_timer;
     };
 
     m_page_view = new PageScrolledWindow(page_parent);
