@@ -246,7 +246,7 @@ $env:CL_MPCount = $null
 
 ### Verification checklist (sidebar specific)
 
-1. **Tab-switch timing:** With `win_process_page_cache=true`, first visit per page builds widgets (cold ~old cost); subsequent switches Quality ↔ Strength ↔ Speed ↔ Support ↔ Others should be dramatically faster than `false`. Compare ON vs OFF in the same binary via Preferences → General → Settings sidebar checkbox (or `AppConfig` key) + `ORCA_PROFILE_TAB_SWITCH=1` logs. Target: warm switch cut by ≥50% and no visual glitches.
+1. **Tab-switch timing:** With `win_process_page_cache=true`, the idle prebuild prepares every cached page in the background (after the 500 ms idle quiet period), so the first click on each page is also a fast skip-refresh switch (handler ~2–9 ms, MCP roundtrip ~8–25 ms); if a page is clicked before idle finishes it builds synchronously once. Warm switches Quality ↔ Strength ↔ Speed ↔ Support ↔ Others are ~2–12 ms handler. Compare ON vs OFF in the same binary via Preferences → General → Settings sidebar checkbox (or `AppConfig` key) + `ORCA_PROFILE_TAB_SWITCH=1` logs (sub-phase lines show whether `toggle_options`/`reload_config` ran). Target: warm switch cut by ≥50% and no visual glitches.
 2. **Cached page correctness on revisit:** visit every Process page (Quality/Strength/Speed/Support/Multimaterial/Others), switch away and back, check:
    - **Single-row / custom groups are visible** (e.g. Speed → speed definition / `support_style` / `brim_type` dropdowns show correct labels like `Default (Grid)` or `Grid` — the classic bug from reloading config before `toggle_options`).
    - Changed values on page A, switching to B and back shows saved value; editing a field on A then preset-switching updates cached pages' displayed values on revisit.
