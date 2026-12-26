@@ -140,6 +140,26 @@ t_config_option_keys deep_diff(const ConfigBase &config_this, const ConfigBase &
 
 namespace GUI {
 
+#ifdef __WXMSW__
+namespace
+{
+// The four sidebar model/plate settings tabs live in the main ParamsPanel and can cache their
+// built pages in per-page container panels just like the global Process tab. Publish-hosted
+// tabs and other tabs keep the destroy/rebuild path.
+bool is_sidebar_object_tab(const Tab* tab)
+{
+    return tab != nullptr && !tab->is_publish_host()
+        && (tab->type() == Preset::TYPE_MODEL || tab->type() == Preset::TYPE_PLATE);
+}
+
+bool sidebar_object_cache_enabled()
+{
+    return wxGetApp().app_config != nullptr
+        && wxGetApp().app_config->get_bool(SETTING_WIN_PROCESS_PAGE_CACHE);
+}
+}
+#endif
+
 // Forward declaration for early use; the definition lives later in this translation unit.
 static wxString short_nozzle_volume_name(const std::string& volume_name);
 
@@ -10721,26 +10741,6 @@ void Tab::set_tooltips_text()
 }
 
 //BBS: GUI refactor
-#ifdef __WXMSW__
-namespace
-{
-// The four sidebar model/plate settings tabs live in the main ParamsPanel and can cache their
-// built pages in per-page container panels just like the global Process tab. Publish-hosted
-// tabs and other tabs keep the destroy/rebuild path.
-bool is_sidebar_object_tab(const Tab* tab)
-{
-    return tab != nullptr && !tab->is_publish_host()
-        && (tab->type() == Preset::TYPE_MODEL || tab->type() == Preset::TYPE_PLATE);
-}
-
-bool sidebar_object_cache_enabled()
-{
-    return wxGetApp().app_config != nullptr
-        && wxGetApp().app_config->get_bool(SETTING_WIN_PROCESS_PAGE_CACHE);
-}
-}
-#endif
-
 Page::Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner, bool use_page_panel) :
         m_tab_owner(tab_owner),
         m_parent(parent),
