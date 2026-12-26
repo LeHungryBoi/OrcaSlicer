@@ -597,7 +597,7 @@ void ParamsPanel::select_default_tab()
 bool ParamsPanel::SettingsPagePrebuild::built() const
 {
     Tab* tab = dynamic_cast<Tab*>(m_panel.m_current_tab);
-    return tab != nullptr && !tab->page_build_pending();
+    return tab != nullptr && !tab->page_build_pending() && !tab->cached_pages_prebuild_pending();
 }
 
 bool ParamsPanel::SettingsPagePrebuild::build_step()
@@ -607,7 +607,11 @@ bool ParamsPanel::SettingsPagePrebuild::build_step()
         return !built();
     }
     Tab* tab = dynamic_cast<Tab*>(m_panel.m_current_tab);
-    return tab != nullptr && tab->page_build_step();
+    if (tab == nullptr)
+        return false;
+    if (tab->page_build_step())
+        return true;
+    return tab->prebuild_cached_pages_step();
 }
 
 void ParamsPanel::OnToggled(wxCommandEvent& event)

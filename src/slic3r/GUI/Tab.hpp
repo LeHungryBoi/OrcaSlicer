@@ -17,6 +17,7 @@
 
 #include "libslic3r/PrintConfig.hpp"
 #include <cstddef>
+#include <cstdint>
 #include "libslic3r/Config.hpp"
 #include <functional>
 #include "slic3r/GUI/Field.hpp"
@@ -91,9 +92,18 @@ class Page: public std::enable_shared_from_this<Page>// : public wxScrolledWindo
     bool            m_show = true;
     bool            m_hidden = false;
     bool            m_visibility_applied = false;
+    // Settings version this page's controls were last refreshed to; matches Tab::m_settings_version
+    // while nothing changed that could make the page stale.
+    uint64_t        m_applied_version = 0;
+#ifdef __WXMSW__
+    // Container panel for cached Process pages: hiding/showing one window replaces hiding/showing
+    // every group's controls one by one on a page switch.
+    wxPanel*        m_page_panel = nullptr;
+    bool            m_panel_attached = false;
+#endif
 public:
 	//BBS: GUI refactor
-    Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner);
+    Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner, bool use_page_panel = false);
 	~Page() {}
 
 	bool				m_is_modified_values{ false };
@@ -108,6 +118,11 @@ public:
 
 	wxBoxSizer*	vsizer() const { return m_vsizer; }
 	wxWindow*	parent() const { return m_parent; }
+#ifdef __WXMSW__
+    wxPanel*    panel() const { return m_page_panel; }
+    bool        panel_attached() const { return m_panel_attached; }
+    void        set_panel_attached(bool attached) { m_panel_attached = attached; }
+#endif
 	const wxString&	title()	 const { return m_title; }
 	size_t		iconID() const { return m_iconID; }
 	void		set_config(DynamicPrintConfig* config_in) { m_config = config_in; }
@@ -120,6 +135,8 @@ public:
     bool        build_step(ConfigOptionMode mode);
     // Whether the controls have not been shown or hidden for a mode since they were built.
     bool        visibility_pending() const { return !m_visibility_applied; }
+    uint64_t    applied_version() const { return m_applied_version; }
+    void        set_applied_version(uint64_t version) { m_applied_version = version; }
     void        clear();
     void        msw_rescale();
     void        sys_color_changed();
@@ -337,6 +354,11 @@ protected:
 
     SettingsPageSwitch m_page_switch;
 
+    // Bumped whenever cached Process pages may be stale (preset/config/mode change). A cached page
+    // whose applied version matches needs no toggle_options/update_visibility/reload_config on show.
+    uint64_t            m_settings_version{ 1 };
+    void                mark_settings_changed() { ++m_settings_version; }
+
     bool				m_is_timelapse_wipe_tower_already_prompted = false;
 
     // Captures the private preset's config before the Tab's own handling of an edit and drops it
@@ -473,9 +495,13 @@ public:
     bool            can_reuse_process_pages() const;
     void            attach_cached_page_groups(Page* page);
     void            detach_page_groups(Page* page);
+    void            show_cached_page_panel(Page* page, bool show);
     void            detach_sizers_from(wxSizer* target);
     void            clear_group_shells();
 #endif
+    // Idle prebuild of cached Process pages that are not the active page.
+    bool            cached_pages_prebuild_pending() const;
+    bool            prebuild_cached_pages_step();
     virtual void    update_description_lines();
     virtual void    activate_selected_page(std::function<void()> throw_if_canceled);
 

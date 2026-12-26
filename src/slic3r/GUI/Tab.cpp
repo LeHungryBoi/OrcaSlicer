@@ -1123,7 +1123,12 @@ Slic3r::GUI::PageShp Tab::add_options_page(const wxString& title, const std::str
     }
     // Initialize the page.
     //BBS: GUI refactor
-    PageShp page = std::make_shared<Page>(m_page_view, title, icon_idx, this);
+#ifdef __WXMSW__
+    const bool use_page_panel = !m_publish_host && m_type == Preset::TYPE_PRINT;
+#else
+    const bool use_page_panel = false;
+#endif
+    PageShp page = std::make_shared<Page>(m_page_view, title, icon_idx, this, use_page_panel);
 //	page->SetBackgroundStyle(wxBG_STYLE_SYSTEM);
 #ifdef __WINDOWS__
 //	page->SetDoubleBuffered(true);
@@ -1215,17 +1220,26 @@ void Tab::OnActivate()
 
 #ifdef __WXMSW__
     if (can_reuse_process_pages())
-        attach_cached_page_groups(m_active_page);
+        show_cached_page_panel(m_active_page, true);
 #endif
     // create controls on active page
     activate_selected_page([](){});
 #ifdef __WXMSW__
-    if (can_reuse_process_pages() && m_active_page)
+    if (can_reuse_process_pages() && m_active_page) {
         m_active_page->reload_config();
+        m_active_page->set_applied_version(m_settings_version);
+    }
 #endif
     //BBS: GUI refactor
     //m_main_sizer->Layout();
     m_parent->Layout();
+#ifdef __WXMSW__
+    if (can_reuse_process_pages() && m_active_page && m_active_page->panel()) {
+        m_active_page->panel()->Layout();
+        m_page_view->Layout();
+        m_page_view->FitInside();
+    }
+#endif
 
 #ifdef _MSW_DARK_MODE
     // Because of DarkMode we use our own Notebook (inherited from wxSiplebook) instead of wxNotebook
@@ -2097,6 +2111,7 @@ void Tab::apply_preset_config_values(const std::vector<std::pair<std::string, st
 // Reload current $self->{config} (aka $self->{presets}->edited_preset->config) into the UI fields.
 void Tab::reload_config()
 {
+    mark_settings_changed();
     if (m_active_page)
         m_active_page->reload_config();
     if (m_type == Preset::TYPE_PRINT && m_config != nullptr)
@@ -2105,6 +2120,7 @@ void Tab::reload_config()
 
 void Tab::update_mode()
 {
+    mark_settings_changed();
     m_mode = m_publish_host ? comDevelop : wxGetApp().get_mode();
 
     // toggle_options reads m_mode to gate Lines whose contents are mode-mixed
@@ -2127,6 +2143,7 @@ void Tab::notify_rules_applied()
 
 void Tab::update_visibility()
 {
+    mark_settings_changed();
     Freeze(); // There is needed Freeze/Thaw to avoid a flashing after Show/Layout
 
     for (auto page : m_pages)
@@ -2397,6 +2414,7 @@ Tab::SettingRowState Tab::setting_row_state(const std::string &opt_id) const
 // and value can be some random value because in this case it will not been used
 void Tab::load_key_value(const std::string& opt_key, const boost::any& value, bool saved_value /*= false*/, int opt_index /*= 0*/)
 {
+    mark_settings_changed();
     // A key an editor writes outside a Field still has to reach the publish host's live path: the
     // pre-edit config tells the host which other keys this tab's own handling rewrote alongside it.
     std::optional<DynamicPrintConfig> publish_before;
@@ -2487,6 +2505,7 @@ static void update_all_extruder_variants(int extruder_idx = -1)
 
 void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
 {
+    mark_settings_changed();
     // The private preset's config as it stood before the Tab's own handling of this edit. The field
     // has already written the edited key, so that key is in the snapshot and is never read from it;
     // a derived override that rewrites the config before handing the edit here already opened the
@@ -3263,6 +3282,7 @@ void Tab::apply_config_from_cache()
 // to update number of "filament" selection boxes when the number of extruders change.
 void Tab::on_presets_changed()
 {
+    mark_settings_changed();
     if (wxGetApp().plater() == nullptr)
         return;
 
@@ -4191,6 +4211,7 @@ void TabPrint::toggle_options()
 
 void TabPrint::update()
 {
+    mark_settings_changed();
     if (m_preset_bundle->printers.get_selected_preset().printer_technology() == ptSLA)
         return; // ys_FIXME
 
@@ -8655,16 +8676,45 @@ void Tab::attach_cached_page_groups(Page* page)
         }
 }
 
+void Tab::show_cached_page_panel(Page* page, bool show)
+{
+    if (page == nullptr || page->panel() == nullptr)
+        return;
+    wxSizer* page_sizer = m_page_view ? m_page_view->GetSizer() : nullptr;
+    if (page_sizer == nullptr)
+        return;
+    wxWindow* panel = page->panel();
+    if (show) {
+        if (!page->panel_attached()) {
+            page_sizer->Add(panel, 0, wxEXPAND);
+            page->set_panel_attached(true);
+        }
+        page_sizer->Show(panel, true);
+        panel->Show(true);
+    } else {
+        page_sizer->Show(panel, false);
+        panel->Hide();
+    }
+}
+
 void Tab::detach_sizers_from(wxSizer* target)
 {
     if (target == nullptr)
         return;
-    for (const auto& page : m_pages)
+    for (const auto& page : m_pages) {
+        if (page->panel()) {
+            if (page->panel_attached() && target->GetItem(page->panel())) {
+                target->Detach(page->panel());
+                page->set_panel_attached(false);
+            }
+            continue;
+        }
         for (const auto& group : page->m_optgroups)
             if (group->sizer) {
                 target->Show(group->sizer, false, true);
                 target->Detach(group->sizer);
             }
+    }
 }
 #endif
 
@@ -8721,6 +8771,34 @@ bool Tab::page_build_step()
     return page_build_pending();
 }
 
+bool Tab::cached_pages_prebuild_pending() const
+{
+#ifdef __WXMSW__
+    const bool has_page_panels = !m_publish_host && m_type == Preset::TYPE_PRINT
+        && std::any_of(m_pages.begin(), m_pages.end(), [](const PageShp& p) { return p && p->panel() != nullptr; });
+    if (has_page_panels)
+        for (const auto& p : m_pages)
+            if (p && p.get() != m_active_page && p->build_pending())
+                return true;
+#endif
+    return false;
+}
+
+bool Tab::prebuild_cached_pages_step()
+{
+#ifdef __WXMSW__
+    const bool has_page_panels = !m_publish_host && m_type == Preset::TYPE_PRINT
+        && std::any_of(m_pages.begin(), m_pages.end(), [](const PageShp& p) { return p && p->panel() != nullptr; });
+    if (has_page_panels)
+        for (const auto& p : m_pages)
+            if (p && p.get() != m_active_page && p->build_pending()) {
+                p->build_step(m_mode);
+                break;
+            }
+#endif
+    return cached_pages_prebuild_pending();
+}
+
 void Tab::update_description_lines()
 {
     if (m_active_page && m_active_page->title() == "Dependencies" && m_parent_preset_description_line)
@@ -8731,6 +8809,17 @@ void Tab::activate_selected_page(std::function<void()> throw_if_canceled)
 {
     if (!m_active_page)
         return;
+#ifdef __WXMSW__
+    static const bool profile_switch = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto profile_t0 = std::chrono::steady_clock::now();
+    auto lap = [&](const char* phase) {
+        if (profile_switch)
+            BOOST_LOG_TRIVIAL(info) << "Settings page switch subphase=" << phase << " ms="
+                << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profile_t0).count();
+    };
+#else
+    auto lap = [](const char*) {};
+#endif
 
 #ifdef __WXGTK__
     // Builds the page off screen, since GTK crashes when it desensitizes a multiline text view
@@ -8741,16 +8830,21 @@ void Tab::activate_selected_page(std::function<void()> throw_if_canceled)
     ScopeGuard show_view([this, hide_view] { if (hide_view) m_page_view->Show(); });
 #endif
     m_active_page->activate(m_mode, throw_if_canceled);
+    lap("activate");
     // A page built after the dialog gated its rows starts with its fields disabled; the dialog
     // re-enables the checked rows' fields through m_on_rules_applied below.
     if (m_publish_host && !m_publish_fields_enabled)
         for (const ConfigOptionsGroupShp &group : m_active_page->m_optgroups)
             group->disable();
     update_changed_ui();
+    lap("update_changed_ui");
     update_description_lines();
+    lap("update_description_lines");
     if (m_active_page && !(m_active_page->title() == "Dependencies"))
         toggle_options();
+    lap("toggle_options");
     m_active_page->update_visibility(m_mode, true); // for taggle line
+    lap("update_visibility");
     // The Tab rewrote its lines' visibility; a hosted dialog re-applies its own filter on top.
     notify_rules_applied();
 }
@@ -8908,6 +9002,14 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
             BOOST_LOG_TRIVIAL(info) << "Settings page switch title=\"" << page->title().ToUTF8().data() << "\" reuse=" << timing_reused << " ms=" << ms;
         }
     });
+    auto lap = [&](const char* phase) {
+        if (profile_switch) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - switch_start).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings page switch subphase=" << phase << " ms=" << ms;
+        }
+    };
+#else
+    auto lap = [](const char*) {};
 #endif
 
     auto throw_if_canceled = std::function<void()>([this](){
@@ -8923,35 +9025,71 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
 #endif
         });
 
+    bool view_frozen = false;
     try {
-        m_page_view->Freeze();
 #ifdef __WXMSW__
         const bool reuse_pages = can_reuse_process_pages() && outgoing_page != nullptr;
+        const bool skip_refresh = reuse_pages && page->panel() && !page->build_pending() && !page->visibility_pending()
+            && page->applied_version() == m_settings_version;
         if (reuse_pages) {
             timing_reused = true;
             m_highlighter.invalidate();
-            detach_page_groups(outgoing_page);
-            attach_cached_page_groups(page);
+            lap("invalidate");
+            if (outgoing_page->panel())
+                show_cached_page_panel(outgoing_page, false);
+            else
+                detach_page_groups(outgoing_page);
+            lap("hide_panel");
+            if (page->panel())
+                show_cached_page_panel(page, true);
+            else
+                attach_cached_page_groups(page);
+            lap("show_panel");
         } else
 #endif
-        // clear pages from the controls
-        clear_pages();
+        {
+            // The panel switch happens atomically inside this handler, so only a rebuild needs the
+            // update lock; Freeze/Thaw on the scrolled window costs tens of milliseconds on MSW.
+            m_page_view->Freeze();
+            view_frozen = true;
+            lap("freeze");
+            // clear pages from the controls
+            clear_pages();
+#ifdef __WXMSW__
+            if (can_reuse_process_pages() && page->panel()) {
+                for (const auto& p : m_pages)
+                    if (p.get() != page)
+                        show_cached_page_panel(p.get(), false);
+                show_cached_page_panel(page, true);
+            }
+#endif
+        }
         throw_if_canceled();
 
         //BBS: GUI refactor
         if (m_publish_host || (wxGetApp().mainframe!=nullptr && wxGetApp().mainframe->is_active_and_shown_tab(m_parent))) {
+#ifdef __WXMSW__
+            if (!skip_refresh) {
+#endif
             activate_selected_page(throw_if_canceled);
+            lap("activate_selected");
 #ifdef __WXMSW__
             // Reload after toggle_options() updates dynamic choice lists (support_style, brim_type, ...).
-            if (reuse_pages)
+            if (reuse_pages) {
                 page->reload_config();
+                lap("reload_config");
+            }
+            }
 #endif
         }
 #ifdef __WXMSW__
         else if (reuse_pages) {
             toggle_options();
+            lap("toggle_options");
             page->update_visibility(m_mode, true);
+            lap("update_visibility");
             page->reload_config();
+            lap("reload_config");
         }
 #endif
 
@@ -8966,10 +9104,29 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
         //BBS: GUI refactor
         //m_hsizer->Layout();
         m_parent->Layout();
+        lap("parent_layout");
+#ifdef __WXMSW__
+        if (page->panel()) {
+            page->panel()->Layout();
+            lap("panel_layout");
+            m_page_view->Layout();
+            lap("view_layout");
+            m_page_view->FitInside();
+            lap("fit_inside");
+        }
+#endif
+        lap("layout");
         throw_if_canceled();
         // Refresh();
 
-        m_page_view->Thaw();
+        if (view_frozen) {
+            m_page_view->Thaw();
+            lap("thaw");
+        }
+#ifdef __WXMSW__
+        if (can_reuse_process_pages())
+            page->set_applied_version(m_settings_version);
+#endif
     } catch (const UIBuildCanceled&) {
 #ifdef __WXMSW__
         if (can_reuse_process_pages())
@@ -8978,7 +9135,8 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
 #endif
 	    if (m_active_page)
 		    m_active_page->clear();
-        m_page_view->Thaw();
+        if (view_frozen)
+            m_page_view->Thaw();
         return true;
     }
 
@@ -9763,6 +9921,7 @@ void Tab::set_just_edit(bool just_edit)
 
 void Tab::update_extruder_variants(int extruder_id, bool reload)
 {
+    mark_settings_changed();
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << extruder_id;
     if (m_extruder_switch) {
         auto    nozzle_volumes = m_preset_bundle->project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
@@ -10369,15 +10528,33 @@ void Tab::set_tooltips_text()
 }
 
 //BBS: GUI refactor
-Page::Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner) :
+Page::Page(wxWindow* parent, const wxString& title, int iconID, wxPanel* tab_owner, bool use_page_panel) :
         m_tab_owner(tab_owner),
         m_parent(parent),
         m_title(title),
         m_iconID(iconID)
 {
-    m_vsizer = (wxBoxSizer*)parent->GetSizer();
     m_page_title = NULL;
     m_item_color = &wxGetApp().get_label_clr_default();
+#ifdef __WXMSW__
+    if (use_page_panel) {
+        m_page_panel = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
+        m_page_panel->SetBackgroundColour(*wxWHITE);
+        m_page_panel->SetFont(parent->GetFont());
+        m_vsizer = new wxBoxSizer(wxVERTICAL);
+        m_page_panel->SetSizer(m_vsizer);
+        m_parent = m_page_panel;
+        if (wxSizer* page_sizer = parent->GetSizer()) {
+            page_sizer->Add(m_page_panel, 0, wxEXPAND);
+            page_sizer->Show(m_page_panel, false);
+            m_panel_attached = true;
+        }
+        return;
+    }
+#else
+    (void)use_page_panel;
+#endif
+    m_vsizer = (wxBoxSizer*)parent->GetSizer();
 }
 
 void Page::reload_config()
@@ -10501,6 +10678,7 @@ void Page::clear()
         group->clear();
     m_page_title = NULL;
     m_visibility_applied = false;
+    m_applied_version = 0;
 }
 
 void Page::msw_rescale()
