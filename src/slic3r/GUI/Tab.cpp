@@ -4563,9 +4563,19 @@ void TabPrintModel::update_model_config()
         }
     }
 
+#ifdef __WXMSW__
+    // Hidden cached object pages re-apply toggle_options and visibility in OnActivate before
+    // being shown; skip doing them for all hidden model tabs on every selection change.
+    if (IsShown()) {
+        toggle_options();
+        if (m_active_page)
+            m_active_page->update_visibility(m_mode, true); // for taggle line
+    }
+#else
     toggle_options();
     if (m_active_page)
         m_active_page->update_visibility(m_mode, true); // for taggle line
+#endif
     update_dirty();
     TabPrint::reload_config();
     //update();
