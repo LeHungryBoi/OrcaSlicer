@@ -19,6 +19,9 @@
 #include <map>
 #include "slic3r/GUI/ObjectDataViewModel.hpp"
 #include <cassert>
+#include <chrono>
+#include <cstdlib>
+#include <boost/log/trivial.hpp>
 #include "slic3r/GUI/GUI_ObjectLayers.hpp"
 #include "libslic3r/Config.hpp"
 #include <string>
@@ -315,7 +318,17 @@ bool ObjectSettings::update_settings_list()
         tab_layer->set_model_config({});
         //m_tab_active = nullptr;
     }
+#ifdef __WXMSW__
+    static const bool profile_uset = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto us_t0 = std::chrono::steady_clock::now();
+#endif
     ((ParamsPanel*) tab_object->GetParent())->set_active_tab(nullptr);
+#ifdef __WXMSW__
+    if (profile_uset) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - us_t0).count();
+        BOOST_LOG_TRIVIAL(info) << "ObjectSettings update_settings_list set_active_tab ms=" << ms;
+    }
+#endif
     return true;
 }
 

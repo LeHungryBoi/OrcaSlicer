@@ -41,6 +41,9 @@
 #include "slic3r/GUI/ExtraRenderers.hpp"
 #include <cassert>
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <boost/log/trivial.hpp>
 #include "libslic3r/TriangleMesh.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <memory>
@@ -4185,24 +4188,44 @@ void ObjectList::part_selection_changed()
         ;//wxGetApp().obj_layers()->get_og()->set_name(" " + og_name + " ");
     }
 
+#ifdef __WXMSW__
+    static const bool profile_psel = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+    const auto psel_t0 = std::chrono::steady_clock::now();
+    auto psel_lap = [&](const char* phase) {
+        if (profile_psel) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - psel_t0).count();
+            BOOST_LOG_TRIVIAL(info) << "part_selection_changed subphase=" << phase << " ms=" << ms;
+        }
+    };
+#else
+    auto psel_lap = [](const char*) {};
+#endif
     update_min_height();
+    psel_lap("update_min_height");
 
     Sidebar& panel = wxGetApp().sidebar();
     panel.Freeze();
+    psel_lap("sidebar_freeze");
 
 
     const ItemType type = m_objects_model->GetItemType(item);
     if (!(type & itLayer)) {
         wxGetApp().plater()->canvas3D()->handle_sidebar_focus_event("", false);
     }
+    psel_lap("focus_event");
     // BBS
     //wxGetApp().obj_manipul() ->UpdateAndShow(update_and_show_manipulations);
     wxGetApp().obj_settings()->UpdateAndShow(update_and_show_settings);
+    psel_lap("obj_settings");
     wxGetApp().obj_layers()  ->UpdateAndShow(update_and_show_layers);
+    psel_lap("obj_layers");
     wxGetApp().plater()->show_object_info();
+    psel_lap("object_info");
 
     panel.Layout();
+    psel_lap("layout");
     panel.Thaw();
+    psel_lap("thaw");
 }
 
 // Add new SettingsItem for parent_item if it doesn't exist, or just update a digest according to new config

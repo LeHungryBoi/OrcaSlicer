@@ -340,6 +340,13 @@ void Tab::create_page_tree()
 #endif
             if (!m_disable_tree_sel_changed_event && !m_pages.empty()) {
                 m_page_switch.run(m_active_page, [&] {
+#ifdef __WXMSW__
+                    // Cross-tab activation shows the page synchronously in the same handler;
+                    // defer the strip repaint to normal paint processing instead of Update().
+                    if (!m_parent->is_active_and_shown_tab((wxPanel*)this))
+                        m_tabctrl->Refresh();
+                    else
+#endif
                     m_tabctrl->Update();
                     return tree_sel_change_delayed(event);
                 });
@@ -9078,6 +9085,10 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
 
         if (current_tab)
         {
+            // Unselecting the outgoing strip must not emit a nested SEL_CHANGED for -1
+            // ("can not find page with current selection") inside this switch.
+            current_tab->m_disable_tree_sel_changed_event = true;
+            ScopeGuard restore_sel_event([current_tab]() { current_tab->m_disable_tree_sel_changed_event = false; });
             if (keep_outgoing_cache) {
 #ifdef __WXMSW__
                 Page* keep_active_page = current_tab->m_active_page;
