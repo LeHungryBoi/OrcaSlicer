@@ -672,8 +672,20 @@ bool ParamsPanel::SettingsPagePrebuild::build_step()
 void ParamsPanel::OnToggled(wxCommandEvent& event)
 {
     if (m_mode_region && m_mode_region->GetId() == event.GetId()) {
-        wxWindowUpdateLocker locker(GetParent());
+        // Do not wrap the switch in wxWindowUpdateLocker on GetParent(): on MSW Freeze/Thaw of
+        // the notebook costs tens of milliseconds and the handler updates the UI atomically.
+#ifdef __WXMSW__
+        static const bool profile_mode = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+        const auto t0 = std::chrono::steady_clock::now();
         set_active_tab(nullptr);
+        if (profile_mode) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings mode toggle handler to="
+                << (m_mode_region->GetValue() ? "Objects" : "Global") << " ms=" << ms;
+        }
+#else
+        set_active_tab(nullptr);
+#endif
         event.Skip();
         return;
     }
@@ -687,6 +699,10 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
     Tab* cur_tab = dynamic_cast<Tab *> (tab);
 
     if (cur_tab == nullptr) {
+#ifdef __WXMSW__
+        static const bool profile_mode = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+        const auto t0 = std::chrono::steady_clock::now();
+#endif
         if (!m_mode_region->GetValue()) {
             cur_tab = (Tab*) m_tab_print;
         } else if (m_tab_print_part && ((TabPrintModel*) m_tab_print_part)->has_model_config()) {
@@ -699,11 +715,31 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
             cur_tab = (Tab*)m_tab_print_plate;
         }
         Show(cur_tab != nullptr);
+#ifdef __WXMSW__
+        if (profile_mode) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings set_active_tab(nullptr) before show_object_list ms=" << ms;
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+#endif
         wxGetApp().sidebar().show_object_list(m_mode_region->GetValue());
+#ifdef __WXMSW__
+        if (profile_mode) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings show_object_list ms=" << ms;
+        }
+        const auto t2 = std::chrono::steady_clock::now();
+#endif
         if (m_current_tab == cur_tab)
             return;
         if (cur_tab)
             cur_tab->restore_last_select_item();
+#ifdef __WXMSW__
+        if (profile_mode) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count();
+            BOOST_LOG_TRIVIAL(info) << "Settings restore_last_select_item ms=" << ms;
+        }
+#endif
         return;
     }
 

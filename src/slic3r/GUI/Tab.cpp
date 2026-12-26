@@ -1215,6 +1215,26 @@ void Tab::OnActivate()
     if (!m_active_page)
         restore_last_select_item();
 
+#ifdef __WXMSW__
+    // Cached Process page whose controls are built and already reflect the current settings
+    // version: show its container panel directly without Freeze/Thaw, toggle_options,
+    // update_visibility or reload_config (e.g. when returning from Objects back to Global).
+    if (can_reuse_process_pages() && m_active_page && m_active_page->panel()
+        && !m_active_page->build_pending() && !m_active_page->visibility_pending()
+        && m_active_page->applied_version() == m_settings_version) {
+        m_highlighter.invalidate();
+        for (const auto& p : m_pages)
+            if (p.get() != m_active_page)
+                show_cached_page_panel(p.get(), false);
+        show_cached_page_panel(m_active_page, true);
+        m_active_page->panel()->Layout();
+        m_page_view->Layout();
+        m_page_view->FitInside();
+        Refresh();
+        return;
+    }
+#endif
+
     //BBS: GUI refactor
     m_page_view->Freeze();
 
@@ -8715,6 +8735,26 @@ void Tab::show_cached_page_panel(Page* page, bool show)
     }
 }
 
+void Tab::detach_cached_page_panels()
+{
+    // Keep every built control alive (and keep m_active_page / applied_version intact);
+    // only detach and hide the page container panels from the shared page sizer so a
+    // non-panel tab (Objects / Filament / Printer) can populate it without overlap.
+    wxSizer* page_sizer = m_page_view ? m_page_view->GetSizer() : nullptr;
+    for (const auto& page : m_pages) {
+        if (!page || page->panel() == nullptr)
+            continue;
+        page->panel()->Hide();
+        if (page_sizer != nullptr) {
+            page_sizer->Show(page->panel(), false);
+            if (page->panel_attached() && page_sizer->GetItem(page->panel()) != nullptr) {
+                page_sizer->Detach(page->panel());
+                page->set_panel_attached(false);
+            }
+        }
+    }
+}
+
 void Tab::detach_sizers_from(wxSizer* target)
 {
     if (target == nullptr)
@@ -9012,22 +9052,58 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
     if (!m_parent->is_active_and_shown_tab((wxPanel*)this))
     {
         Tab* current_tab = dynamic_cast<Tab*>(m_parent->get_current_tab());
+#ifdef __WXMSW__
+        static const bool profile_cross = std::getenv("ORCA_PROFILE_TAB_SWITCH") != nullptr;
+        const auto cross_t0 = std::chrono::steady_clock::now();
+        auto cross_lap = [&](const char* phase) {
+            if (profile_cross) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cross_t0).count();
+                BOOST_LOG_TRIVIAL(info) << "Settings cross-tab switch to=\"" << page->title().ToUTF8().data()
+                    << "\" subphase=" << phase << " ms=" << ms;
+            }
+        };
+        // Cached Global Process pages live in their own container panels: detach/hide the
+        // panels instead of destroying all their controls, and skip Freeze/Thaw (each costs
+        // tens of ms on MSW; the swap completes atomically inside this handler).
+        const bool keep_outgoing_cache = current_tab && current_tab->can_reuse_process_pages();
+        const bool skip_freeze = keep_outgoing_cache || can_reuse_process_pages();
+#else
+        const bool keep_outgoing_cache = false;
+        const bool skip_freeze = false;
+        auto cross_lap = [](const char*) {};
+#endif
 
-        m_page_view->Freeze();
+        if (!skip_freeze)
+            m_page_view->Freeze();
 
         if (current_tab)
         {
-            current_tab->clear_pages();
-            current_tab->unselect_tree_item();
+            if (keep_outgoing_cache) {
+#ifdef __WXMSW__
+                Page* keep_active_page = current_tab->m_active_page;
+                current_tab->unselect_tree_item();
+                current_tab->m_active_page = keep_active_page;
+                current_tab->detach_cached_page_panels();
+#endif
+            } else {
+                current_tab->clear_pages();
+                current_tab->unselect_tree_item();
+            }
         }
+        cross_lap("outgoing_clear");
         m_active_page = page;
         // BBS: not changed
         // update_undo_buttons();
         this->OnActivate();
+        cross_lap("on_activate");
         m_parent->set_active_tab(this);
+        cross_lap("set_active_tab");
         update_variant_sizer_visibility();
+        cross_lap("variant_sizer");
 
-        m_page_view->Thaw();
+        if (!skip_freeze)
+            m_page_view->Thaw();
+        cross_lap("done");
         return false;
     }
 

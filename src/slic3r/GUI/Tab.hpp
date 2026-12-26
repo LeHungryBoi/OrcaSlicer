@@ -506,6 +506,7 @@ public:
     void            attach_cached_page_groups(Page* page);
     void            detach_page_groups(Page* page);
     void            show_cached_page_panel(Page* page, bool show);
+    void            detach_cached_page_panels();
     void            detach_sizers_from(wxSizer* target);
     void            clear_group_shells();
 #endif
